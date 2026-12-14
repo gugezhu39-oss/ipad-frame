@@ -66,7 +66,7 @@
   <div id="wDesc"></div>
 </div>
 
-<div id="hint">轻点两侧切换照片<br>长按暂停</div>
+<div id="hint">正在加载照片…</div>
 
 <script>
 /* ==========================================================
@@ -109,11 +109,18 @@ const DEMO = [
 ];
 
 const WEEK = ['星期日','星期一','星期二','星期三','星期四','星期五','星期六'];
-const CACHE_KEY = 'frame.photos.v1';
+const CACHE_KEY = 'frame.photos.v2';
 const CACHE_TTL = 3600 * 1000;
 
 const layers = [document.getElementById('l0'), document.getElementById('l1')];
 let cur = 0, list = [], idx = 0, timer = null, paused = false;
+let shown = false, fails = 0;
+const preloader = new Image();
+
+function prefetch(){
+  if (list.length < 2) return;
+  preloader.src = list[(idx + 1) % list.length];
+}
 
 function shuffle(a){
   for (let i = a.length - 1; i > 0; i--){
@@ -121,6 +128,17 @@ function shuffle(a){
     [a[i], a[j]] = [a[j], a[i]];
   }
   return a;
+}
+
+/* 照片地址优先用本站同域路径（github.io 能通，raw.githubusercontent.com 在国内常被墙） */
+function photoUrl(f){
+  const p = (CONFIG.photos.github.path || '').replace(/^\/+|\/+$/g, '');
+  try {
+    if (location.protocol !== 'file:'){
+      return new URL(p ? p + '/' + f.name : f.name, location.href).href;
+    }
+  } catch(e){}
+  return f.download_url;
 }
 
 async function loadPhotos(){
@@ -146,7 +164,7 @@ async function loadPhotos(){
         const items = await r.json();
         urls = items
           .filter(f => f.type === 'file' && /\.(jpe?g|png|webp|avif)$/i.test(f.name))
-          .map(f => f.download_url);
+          .map(f => photoUrl(f));
       }
     } catch(e){}
   }
@@ -178,20 +196,37 @@ function draw(){
   const prevLayer = layers[cur];
 
   const done = () => {
+    fails = 0;
     img.style.setProperty('--dx', (Math.random() * 2 - 1).toFixed(2) + '%');
     img.style.setProperty('--dy', (Math.random() * 2 - 1).toFixed(2) + '%');
     next.classList.add('on');
     prevLayer.classList.remove('on');
     cur = 1 - cur;
+    prefetch();
+    if (!shown){
+      shown = true;
+      const hint = document.getElementById('hint');
+      hint.innerHTML = '轻点两侧切换照片<br>长按暂停';
+      setTimeout(() => { hint.style.opacity = '0'; }, 4200);
+    }
+    schedule();
   };
 
   img.onload = done;
-  img.onerror = () => { idx++; setTimeout(draw, 200); };
+  img.onerror = () => {
+    fails++;
+    if (fails > list.length + 2){
+      document.getElementById('hint').innerHTML = '照片加载失败<br>检查网络或图片格式';
+      return;
+    }
+    idx++;
+    setTimeout(draw, 300);
+  };
   img.src = url;
 }
 
-function next(){ idx++; draw(); schedule(); }
-function prev(){ idx--; if (idx < 0) idx = list.length - 1; draw(); schedule(); }
+function next(){ idx++; draw(); }
+function prev(){ idx--; if (idx < 0) idx = list.length - 1; draw(); }
 
 function schedule(){
   clearTimeout(timer);
@@ -312,10 +347,6 @@ document.addEventListener('keydown', e => {
   list = await loadPhotos();
   idx = 0;
   draw();
-  schedule();
-
-  const hint = document.getElementById('hint');
-  setTimeout(() => { hint.style.opacity = '0'; }, 4200);
 
   setTimeout(() => {
     loadPhotos().then(u => { list = u; });
