@@ -1,0 +1,314 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="相框">
+<meta name="theme-color" content="#000000">
+<title>相框</title>
+<style>
+  *{margin:0;padding:0;box-sizing:border-box}
+  html,body{height:100%;overflow:hidden;background:#0a0a0a;
+    font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Helvetica Neue",sans-serif;
+    -webkit-user-select:none;user-select:none;-webkit-tap-highlight-color:transparent;
+    touch-action:manipulation}
+  #stage{position:fixed;inset:0;background:#0a0a0a}
+  .layer{position:absolute;inset:0;opacity:0;transition:opacity 1.6s ease;will-change:opacity}
+  .layer.on{opacity:1}
+  .layer img{width:100%;height:100%;object-fit:cover;display:block}
+  .layer.on img{animation:kb 28s ease-out forwards}
+  @keyframes kb{from{transform:scale(1.03)}to{transform:scale(1.12) translate(var(--dx,0.8%),var(--dy,-0.8%))}}
+  #scrim{position:fixed;inset:0;pointer-events:none;
+    background:linear-gradient(to top,rgba(0,0,0,.62) 0%,rgba(0,0,0,.18) 32%,rgba(0,0,0,0) 55%)}
+  #hud{position:fixed;left:5.5vw;bottom:6.5vh;color:#fff;pointer-events:none;
+    text-shadow:0 2px 22px rgba(0,0,0,.55)}
+  #clock{font-size:clamp(64px,13.5vw,168px);font-weight:200;line-height:.92;
+    letter-spacing:-.03em;font-variant-numeric:tabular-nums}
+  #meta{margin-top:.5em;font-size:clamp(15px,2vw,24px);font-weight:400;
+    letter-spacing:.06em;opacity:.88}
+  #meta .dot{margin:0 .55em;opacity:.45}
+  #weather{position:fixed;right:5.5vw;bottom:6.5vh;color:#fff;text-align:right;
+    pointer-events:none;text-shadow:0 2px 22px rgba(0,0,0,.55)}
+  #wIcon{display:block;margin:0 0 8px auto;width:clamp(38px,4.4vw,58px);
+    height:clamp(38px,4.4vw,58px);opacity:.9}
+  #wIcon svg{width:100%;height:100%;display:block}
+  #wTemp{font-size:clamp(28px,3.6vw,46px);font-weight:300;letter-spacing:-.02em;
+    font-variant-numeric:tabular-nums;line-height:1}
+  #wDesc{margin-top:.35em;font-size:clamp(13px,1.5vw,18px);opacity:.8;letter-spacing:.05em}
+  #night{position:fixed;inset:0;background:#000;opacity:0;pointer-events:none;
+    transition:opacity 3s linear}
+  #hint{position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);
+    color:rgba(255,255,255,.5);font-size:14px;letter-spacing:.2em;
+    transition:opacity 1.2s;pointer-events:none;text-align:center;line-height:2}
+  .empty{display:flex;align-items:center;justify-content:center;height:100%;
+    color:rgba(255,255,255,.35);font-size:15px;letter-spacing:.1em}
+</style>
+</head>
+<body>
+<div id="stage">
+  <div class="layer" id="l0"><img alt=""></div>
+  <div class="layer" id="l1"><img alt=""></div>
+</div>
+<div id="scrim"></div>
+<div id="night"></div>
+
+<div id="hud">
+  <div id="clock">--:--</div>
+  <div id="meta"><span id="date"></span><span class="dot">·</span><span id="weekday"></span></div>
+</div>
+
+<div id="weather">
+  <span id="wIcon"></span>
+  <div id="wTemp"></div>
+  <div id="wDesc"></div>
+</div>
+
+<div id="hint">轻点两侧切换照片<br>长按暂停</div>
+
+<script>
+/* ==========================================================
+   配置区：只改这里
+   ========================================================== */
+const CONFIG = {
+  // 照片来源。二选一，或者都填（GitHub 优先）
+  photos: {
+    // 方式 A（推荐）：照片放在 GitHub 仓库的某个文件夹里
+    // 例：{ repo: 'yourname/ipad-frame', path: 'photos' }
+    github: { repo: 'gugezhu39-oss/ipad-frame', path: 'photos' },
+
+    // 方式 B：直接写图片直链数组
+    urls: []
+  },
+
+  interval: 20000,      // 每张停留毫秒
+  fadeMs: 1600,
+
+  // 天气（Open-Meteo，免注册）
+  weather: {
+    enabled: true,
+    lat: 31.2304,       // 上海
+    lon: 121.4737,
+    place: '上海'
+  },
+
+  // 夜间压暗：这个时间段内屏幕整体变暗
+  dim: { from: 22, to: 7, max: 0.55 }
+};
+
+/* ==========================================================
+   以下不用改
+   ========================================================== */
+const DEMO = [
+  'https://picsum.photos/seed/frame1/2400/1600',
+  'https://picsum.photos/seed/frame2/2400/1600',
+  'https://picsum.photos/seed/frame3/2400/1600',
+  'https://picsum.photos/seed/frame4/2400/1600'
+];
+
+const WEEK = ['星期日','星期一','星期二','星期三','星期四','星期五','星期六'];
+const CACHE_KEY = 'frame.photos.v1';
+const CACHE_TTL = 12 * 3600 * 1000;
+
+const layers = [document.getElementById('l0'), document.getElementById('l1')];
+let cur = 0, list = [], idx = 0, timer = null, paused = false;
+
+function shuffle(a){
+  for (let i = a.length - 1; i > 0; i--){
+    const j = Math.floor(Math.random() * (i + 1));
+    [a[i], a[j]] = [a[j], a[i]];
+  }
+  return a;
+}
+
+async function loadPhotos(){
+  const cached = localStorage.getItem(CACHE_KEY);
+  if (cached){
+    try {
+      const o = JSON.parse(cached);
+      if (Date.now() - o.t < CACHE_TTL && o.u && o.u.length) return o.u;
+    } catch(e){}
+  }
+
+  let urls = [];
+  const g = CONFIG.photos.github;
+  if (g && g.repo){
+    try {
+      const r = await fetch(
+        `https://api.github.com/repos/${g.repo}/contents/${g.path || ''}`,
+        { headers: { Accept: 'application/vnd.github+json' } }
+      );
+      if (r.ok){
+        const items = await r.json();
+        urls = items
+          .filter(f => f.type === 'file' && /\.(jpe?g|png|webp|avif)$/i.test(f.name))
+          .map(f => f.download_url);
+      }
+    } catch(e){}
+  }
+
+  if (!urls.length && CONFIG.photos.urls.length) urls = CONFIG.photos.urls.slice();
+  if (!urls.length) urls = DEMO.slice();
+
+  urls = shuffle(urls);
+  try {
+    localStorage.setItem(CACHE_KEY, JSON.stringify({ t: Date.now(), u: urls }));
+  } catch(e){}
+  return urls;
+}
+
+function draw(){
+  if (!list.length) return;
+  const url = list[idx % list.length];
+  const next = layers[1 - cur];
+  const img = next.querySelector('img');
+  const prevLayer = layers[cur];
+
+  const done = () => {
+    img.style.setProperty('--dx', (Math.random() * 2 - 1).toFixed(2) + '%');
+    img.style.setProperty('--dy', (Math.random() * 2 - 1).toFixed(2) + '%');
+    next.classList.add('on');
+    prevLayer.classList.remove('on');
+    cur = 1 - cur;
+  };
+
+  img.onload = done;
+  img.onerror = () => { idx++; setTimeout(draw, 200); };
+  img.src = url;
+}
+
+function next(){ idx++; draw(); schedule(); }
+function prev(){ idx--; if (idx < 0) idx = list.length - 1; draw(); schedule(); }
+
+function schedule(){
+  clearTimeout(timer);
+  if (paused) return;
+  timer = setTimeout(next, CONFIG.interval);
+}
+
+function tickClock(){
+  const d = new Date();
+  const hh = String(d.getHours()).padStart(2, '0');
+  const mm = String(d.getMinutes()).padStart(2, '0');
+  document.getElementById('clock').textContent = hh + ':' + mm;
+  document.getElementById('date').textContent = (d.getMonth() + 1) + '月' + d.getDate() + '日';
+  document.getElementById('weekday').textContent = WEEK[d.getDay()];
+  updateNight(d.getHours() + d.getMinutes() / 60);
+}
+
+function updateNight(h){
+  const { from, to, max } = CONFIG.dim;
+  let k = 0;
+  if (from > to){
+    if (h >= from) k = Math.min(1, (h - from) / 2);
+    else if (h < to) k = Math.min(1, (to - h) / 2);
+    else k = 0;
+  } else {
+    if (h >= from && h < to) k = 1;
+  }
+  document.getElementById('night').style.opacity = (k * max).toFixed(3);
+}
+
+const W = {
+  sun: '<svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="1.4" stroke-linecap="round"><circle cx="12" cy="12" r="4.2"/><path d="M12 2.5v2.2M12 19.3v2.2M2.5 12h2.2M19.3 12h2.2M5.2 5.2l1.6 1.6M17.2 17.2l1.6 1.6M18.8 5.2l-1.6 1.6M6.8 17.2l-1.6 1.6"/></svg>',
+  cloud: '<svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M7 18h10a3.5 3.5 0 0 0 .3-7 5.2 5.2 0 0 0-10-1.2A3.9 3.9 0 0 0 7 18z"/></svg>',
+  rain: '<svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M7 15h10a3.5 3.5 0 0 0 .3-7 5.2 5.2 0 0 0-10-1.2A3.9 3.9 0 0 0 7 15z"/><path d="M9 18.5l-.8 2M13 18.5l-.8 2M17 18.5l-.8 2"/></svg>',
+  snow: '<svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="1.4" stroke-linecap="round"><path d="M7 15h10a3.5 3.5 0 0 0 .3-7 5.2 5.2 0 0 0-10-1.2A3.9 3.9 0 0 0 7 15z"/><path d="M9 19h.01M12 20.5h.01M15 19h.01"/></svg>',
+  fog: '<svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="1.4" stroke-linecap="round"><path d="M4 9h11M6 13h14M4 17h9"/></svg>'
+};
+
+function codeInfo(c){
+  if (c === 0) return ['晴', W.sun];
+  if (c <= 2) return ['多云', W.cloud];
+  if (c === 3) return ['阴', W.cloud];
+  if (c === 45 || c === 48) return ['雾', W.fog];
+  if (c >= 51 && c <= 67) return ['雨', W.rain];
+  if (c >= 71 && c <= 77) return ['雪', W.snow];
+  if (c >= 80 && c <= 82) return ['阵雨', W.rain];
+  if (c >= 85 && c <= 86) return ['阵雪', W.snow];
+  if (c >= 95) return ['雷雨', W.rain];
+  return ['—', W.cloud];
+}
+
+async function loadWeather(){
+  const w = CONFIG.weather;
+  if (!w.enabled) return;
+  try {
+    const u = `https://api.open-meteo.com/v1/forecast?latitude=${w.lat}&longitude=${w.lon}`
+      + '&current=temperature_2m,weather_code&daily=temperature_2m_max,temperature_2m_min'
+      + '&timezone=auto&forecast_days=1';
+    const r = await fetch(u);
+    const j = await r.json();
+    const t = Math.round(j.current.temperature_2m);
+    const hi = Math.round(j.daily.temperature_2m_max[0]);
+    const lo = Math.round(j.daily.temperature_2m_min[0]);
+    const [desc, icon] = codeInfo(j.current.weather_code);
+    document.getElementById('wIcon').innerHTML = icon;
+    document.getElementById('wTemp').textContent = t + '°';
+    document.getElementById('wDesc').textContent = desc + '　' + hi + '° / ' + lo + '°';
+  } catch(e){}
+}
+
+/* 交互 */
+let startX = 0, startY = 0, pressTimer = null, moved = false;
+const stage = document.getElementById('stage');
+
+stage.addEventListener('touchstart', e => {
+  const t = e.touches[0];
+  startX = t.clientX; startY = t.clientY; moved = false;
+  pressTimer = setTimeout(() => { paused = !paused; schedule(); }, 900);
+}, { passive: true });
+
+stage.addEventListener('touchmove', e => {
+  const t = e.touches[0];
+  if (Math.abs(t.clientX - startX) > 12 || Math.abs(t.clientY - startY) > 12){
+    moved = true;
+    clearTimeout(pressTimer);
+  }
+}, { passive: true });
+
+stage.addEventListener('touchend', e => {
+  clearTimeout(pressTimer);
+  if (moved){
+    const dx = e.changedTouches[0].clientX - startX;
+    if (Math.abs(dx) > 60){ dx < 0 ? next() : prev(); }
+  } else {
+    const x = e.changedTouches[0].clientX;
+    x > window.innerWidth / 2 ? next() : prev();
+  }
+}, { passive: true });
+
+stage.addEventListener('click', e => {
+  if ('ontouchstart' in window) return;
+  e.clientX > window.innerWidth / 2 ? next() : prev();
+});
+
+document.addEventListener('keydown', e => {
+  if (e.key === 'ArrowRight') next();
+  if (e.key === 'ArrowLeft') prev();
+  if (e.key === ' '){ paused = !paused; schedule(); }
+});
+
+/* 启动 */
+(async function init(){
+  tickClock();
+  setInterval(tickClock, 10000);
+  loadWeather();
+  setInterval(loadWeather, 30 * 60 * 1000);
+
+  list = await loadPhotos();
+  idx = 0;
+  draw();
+  schedule();
+
+  const hint = document.getElementById('hint');
+  setTimeout(() => { hint.style.opacity = '0'; }, 4200);
+
+  setTimeout(() => {
+    loadPhotos().then(u => { list = u; });
+  }, 6 * 3600 * 1000);
+})();
+</script>
+</body>
+</html>
