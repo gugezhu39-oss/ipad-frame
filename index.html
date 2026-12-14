@@ -110,7 +110,7 @@ const DEMO = [
 
 const WEEK = ['星期日','星期一','星期二','星期三','星期四','星期五','星期六'];
 const CACHE_KEY = 'frame.photos.v1';
-const CACHE_TTL = 12 * 3600 * 1000;
+const CACHE_TTL = 3600 * 1000;
 
 const layers = [document.getElementById('l0'), document.getElementById('l1')];
 let cur = 0, list = [], idx = 0, timer = null, paused = false;
@@ -124,8 +124,9 @@ function shuffle(a){
 }
 
 async function loadPhotos(){
+  const force = new URLSearchParams(location.search).has('nocache');
   const cached = localStorage.getItem(CACHE_KEY);
-  if (cached){
+  if (!force && cached){
     try {
       const o = JSON.parse(cached);
       if (Date.now() - o.t < CACHE_TTL && o.u && o.u.length) return o.u;
@@ -133,6 +134,7 @@ async function loadPhotos(){
   }
 
   let urls = [];
+  let real = false;
   const g = CONFIG.photos.github;
   if (g && g.repo){
     try {
@@ -149,13 +151,22 @@ async function loadPhotos(){
     } catch(e){}
   }
 
-  if (!urls.length && CONFIG.photos.urls.length) urls = CONFIG.photos.urls.slice();
+  if (urls.length) real = true;
+
+  if (!urls.length && CONFIG.photos.urls.length){
+    urls = CONFIG.photos.urls.slice();
+    real = true;
+  }
+
   if (!urls.length) urls = DEMO.slice();
 
   urls = shuffle(urls);
-  try {
-    localStorage.setItem(CACHE_KEY, JSON.stringify({ t: Date.now(), u: urls }));
-  } catch(e){}
+
+  if (real){
+    try {
+      localStorage.setItem(CACHE_KEY, JSON.stringify({ t: Date.now(), u: urls }));
+    } catch(e){}
+  }
   return urls;
 }
 
@@ -308,7 +319,7 @@ document.addEventListener('keydown', e => {
 
   setTimeout(() => {
     loadPhotos().then(u => { list = u; });
-  }, 6 * 3600 * 1000);
+  }, 3600 * 1000);
 })();
 </script>
 </body>
